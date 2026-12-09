@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { checkHealth } from "./services/api";
+import FileUpload from "./components/FileUpload";
 
 export default function App() {
   const [backendStatus, setBackendStatus] = useState({
@@ -7,6 +8,7 @@ export default function App() {
     ok: false,
     message: "Checking backend connection...",
   });
+  const [dataset, setDataset] = useState(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -76,20 +78,27 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content Area (Features will be plugged in here step by step) */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-10">
-        <div className="bg-white rounded-2xl border border-slate-200 p-8 shadow-sm text-center">
-          <h2 className="text-xl font-semibold text-slate-800">
-            Welcome to DataLens
-          </h2>
-          <p className="mt-2 text-sm text-slate-600 max-w-xl mx-auto">
-            Your React frontend skeleton is running. Next, we will build{" "}
-            <span className="font-medium text-indigo-600">
-              Feature 1: CSV Upload &amp; Validation
+      {/* Main Content Area */}
+      <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-8 space-y-6">
+        <FileUpload
+          dataset={dataset}
+          onUploadSuccess={(meta) => setDataset(meta)}
+          onReset={() => setDataset(null)}
+        />
+
+        {dataset && (
+          <div className="bg-indigo-50/60 border border-indigo-200 rounded-2xl p-6 text-sm text-indigo-900">
+            <span className="font-semibold">Session Ready:</span>{" "}
+            <code className="px-1.5 py-0.5 bg-white rounded border border-indigo-200 text-xs">
+              {dataset.session_id}
+            </code>{" "}
+            — Next, we will build{" "}
+            <span className="font-semibold">
+              Step 3: Dataset Preview &amp; Exploration
             </span>{" "}
-            right here!
-          </p>
-        </div>
+            to inspect rows, column types, and empty entries!
+          </div>
+        )}
       </main>
     </div>
   );
