@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { checkHealth } from "./services/api";
+import { analyzeDataset, checkHealth } from "./services/api";
 import FileUpload from "./components/FileUpload";
 import DatasetPreview from "./components/DatasetPreview";
+import QualityAnalysis from "./components/QualityAnalysis";
 
 export default function App() {
   const [backendStatus, setBackendStatus] = useState({
@@ -10,6 +11,10 @@ export default function App() {
     message: "Checking backend connection...",
   });
   const [dataset, setDataset] = useState(null);
+  const [activeTab, setActiveTab] = useState("preview");
+  const [analysisReport, setAnalysisReport] = useState(null);
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+  const [analysisError, setAnalysisError] = useState("");
 
   useEffect(() => {
     let isMounted = true;
@@ -40,6 +45,33 @@ export default function App() {
       isMounted = false;
     };
   }, []);
+
+  async function runAnalysis(sessionId, context = null) {
+    setAnalysisLoading(true);
+    setAnalysisError("");
+    try {
+      const report = await analyzeDataset(sessionId, { context });
+      setAnalysisReport(report);
+    } catch (err) {
+      setAnalysisError(err.message || "Failed to analyze dataset.");
+    } finally {
+      setAnalysisLoading(false);
+    }
+  }
+
+  function handleUploadSuccess(meta) {
+    setDataset(meta);
+    setActiveTab("preview");
+    setAnalysisReport(null);
+    runAnalysis(meta.session_id);
+  }
+
+  function handleReset() {
+    setDataset(null);
+    setAnalysisReport(null);
+    setAnalysisError("");
+    setActiveTab("preview");
+  }
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -83,11 +115,54 @@ export default function App() {
       <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-8 space-y-6">
         <FileUpload
           dataset={dataset}
-          onUploadSuccess={(meta) => setDataset(meta)}
-          onReset={() => setDataset(null)}
+          onUploadSuccess={handleUploadSuccess}
+          onReset={handleReset}
         />
 
-        {dataset && <DatasetPreview sessionId={dataset.session_id} />}
+        {dataset && (
+          <div className="space-y-6">
+            {/* Step-by-Step Workflow Tabs */}
+            <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+              <button
+                type="button"
+                onClick={() => setActiveTab("preview")}
+                className={`px-4 py-2 rounded-xl text-sm font-medium transition cursor-pointer ${
+                  activeTab === "preview"
+                    ? "bg-indigo-600 text-white shadow-xs"
+                    : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
+                }`}
+              >
+                1. Preview &amp; Explore
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("analysis")}
+                className={`px-4 py-2 rounded-xl text-sm font-medium transition cursor-pointer ${
+                  activeTab === "analysis"
+                    ? "bg-indigo-600 text-white shadow-xs"
+                    : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
+                }`}
+              >
+                2. Quality Analysis
+              </button>
+            </div>
+
+            {activeTab === "preview" && (
+              <DatasetPreview sessionId={dataset.session_id} />
+            )}
+
+            {activeTab === "analysis" && (
+              <QualityAnalysis
+                report={analysisReport}
+                loading={analysisLoading}
+                error={analysisError}
+                onApplyContext={(context) =>
+                  runAnalysis(dataset.session_id, context)
+                }
+              />
+            )}
+          </div>
+        )}
       </main>
     </div>
   );

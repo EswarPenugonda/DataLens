@@ -5,6 +5,7 @@
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 
+from services.analysis_service import analyze_dataset
 from services.dataset_service import (
     MAX_FILE_SIZE_BYTES,
     UploadValidationError,
@@ -69,6 +70,31 @@ def dataset_preview(session_id):
             page_size=page_size,
         )
         return jsonify(preview), 200
+    except UploadValidationError as exc:
+        return jsonify({"error": exc.message}), exc.status_code
+
+
+# 6. Run automated data quality analysis (with optional user domain context/rules)
+@app.route("/api/dataset/<session_id>/analyze", methods=["GET", "POST"])
+def dataset_analyze(session_id):
+    version = request.args.get("version", "working")
+    if version not in ("working", "original"):
+        return jsonify({"error": "Invalid version. Use 'working' or 'original'."}), 400
+
+    context = None
+    if request.method == "POST":
+        payload = request.get_json(silent=True)
+        if payload is not None and not isinstance(payload, dict):
+            return jsonify({"error": "Request body must be a JSON object."}), 400
+        context = payload.get("context") if payload else None
+
+    try:
+        report = analyze_dataset(
+            session_id=session_id,
+            version=version,
+            context=context,
+        )
+        return jsonify(report), 200
     except UploadValidationError as exc:
         return jsonify({"error": exc.message}), exc.status_code
 

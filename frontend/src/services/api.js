@@ -52,3 +52,31 @@ export async function fetchDatasetPreview(
   }
   return data;
 }
+
+/**
+ * Run automated data quality analysis (optionally with custom domain context & rules).
+ */
+export async function analyzeDataset(
+  sessionId,
+  { version = "working", context = null } = {}
+) {
+  const params = new URLSearchParams({ version });
+  const url = `/api/dataset/${encodeURIComponent(sessionId)}/analyze?${params.toString()}`;
+
+  const options = context
+    ? {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ context }),
+      }
+    : { method: "GET" };
+
+  const response = await fetch(url, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      data.error || `Could not analyze dataset (status ${response.status})`
+    );
+  }
+  return data;
+}
