@@ -2,7 +2,7 @@
 # What connects Frontend and Backend are HTTP API calls 
 # (URLs like /api/health, /api/upload, /api/clean), plus CORS(app) inside app.py which gives the browser permission to let React talk to Flask.
 
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_file
 from flask_cors import CORS
 
 from services.analysis_service import analyze_dataset
@@ -11,6 +11,7 @@ from services.dataset_service import (
     UploadValidationError,
     validate_and_save_upload,
 )
+from services.plot_service import generate_statistical_plot, get_plot_options
 from services.preview_service import get_dataset_preview
 
 # 1. Create the Flask application instance
@@ -95,6 +96,42 @@ def dataset_analyze(session_id):
             context=context,
         )
         return jsonify(report), 200
+    except UploadValidationError as exc:
+        return jsonify({"error": exc.message}), exc.status_code
+
+
+# 7. Return available Matplotlib statistical plot options
+@app.route("/api/dataset/<session_id>/plots/options", methods=["GET"])
+def dataset_plot_options(session_id):
+    version = request.args.get("version", "working")
+    if version not in ("working", "original"):
+        return jsonify({"error": "Invalid version. Use 'working' or 'original'."}), 400
+
+    try:
+        options = get_plot_options(session_id=session_id, version=version)
+        return jsonify(options), 200
+    except UploadValidationError as exc:
+        return jsonify({"error": exc.message}), exc.status_code
+
+
+# 8. Generate an on-demand Matplotlib statistical plot (histogram, boxplot, heatmap)
+@app.route("/api/dataset/<session_id>/plots/<plot_type>", methods=["GET"])
+def dataset_plot_image(session_id, plot_type):
+    version = request.args.get("version", "working")
+    if version not in ("working", "original"):
+        return jsonify({"error": "Invalid version. Use 'working' or 'original'."}), 400
+
+    column = request.args.get("column")
+    try:
+        png_buffer = generate_statistical_plot(
+            session_id=session_id,
+            plot_type=plot_type,
+            column=column,
+            version=version,
+        )
+        response = send_file(png_buffer, mimetype="image/png")
+        response.headers["Cache-Control"] = "no-store"
+        return response
     except UploadValidationError as exc:
         return jsonify({"error": exc.message}), exc.status_code
 

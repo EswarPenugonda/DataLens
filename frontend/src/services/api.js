@@ -80,3 +80,36 @@ export async function analyzeDataset(
   }
   return data;
 }
+
+/**
+ * Fetch available Matplotlib statistical plot options (numeric columns & capabilities).
+ */
+export async function fetchPlotOptions(sessionId, version = "working") {
+  const params = new URLSearchParams({ version });
+  const response = await fetch(
+    `/api/dataset/${encodeURIComponent(sessionId)}/plots/options?${params.toString()}`
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      data.error || `Could not load plot options (status ${response.status})`
+    );
+  }
+  return data;
+}
+
+/**
+ * Build the image URL for an on-demand Matplotlib statistical plot.
+ */
+export function getPlotImageUrl(
+  sessionId,
+  plotType,
+  { column = "", version = "working", cacheKey = "" } = {}
+) {
+  const params = new URLSearchParams({ version });
+  if (column) params.set("column", column);
+  if (cacheKey) params.set("t", String(cacheKey));
+  return `/api/dataset/${encodeURIComponent(sessionId)}/plots/${encodeURIComponent(
+    plotType
+  )}?${params.toString()}`;
+}

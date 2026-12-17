@@ -3,6 +3,7 @@ import { analyzeDataset, checkHealth } from "./services/api";
 import FileUpload from "./components/FileUpload";
 import DatasetPreview from "./components/DatasetPreview";
 import QualityAnalysis from "./components/QualityAnalysis";
+import QualityDashboard from "./components/QualityDashboard";
 
 export default function App() {
   const [backendStatus, setBackendStatus] = useState({
@@ -145,6 +146,17 @@ export default function App() {
               >
                 2. Quality Analysis
               </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("dashboard")}
+                className={`px-4 py-2 rounded-xl text-sm font-medium transition cursor-pointer ${
+                  activeTab === "dashboard"
+                    ? "bg-indigo-600 text-white shadow-xs"
+                    : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
+                }`}
+              >
+                3. Visual Dashboard
+              </button>
             </div>
 
             {activeTab === "preview" && (
@@ -159,6 +171,13 @@ export default function App() {
                 onApplyContext={(context) =>
                   runAnalysis(dataset.session_id, context)
                 }
+              />
+            )}
+
+            {activeTab === "dashboard" && (
+              <QualityDashboard
+                sessionId={dataset.session_id}
+                report={analysisReport}
               />
             )}
           </div>
