@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { checkHealth } from "./services/api";
 import FileUpload from "./components/FileUpload";
+import DatasetPreview from "./components/DatasetPreview";
 
 export default function App() {
   const [backendStatus, setBackendStatus] = useState({
@@ -86,19 +87,7 @@ export default function App() {
           onReset={() => setDataset(null)}
         />
 
-        {dataset && (
-          <div className="bg-indigo-50/60 border border-indigo-200 rounded-2xl p-6 text-sm text-indigo-900">
-            <span className="font-semibold">Session Ready:</span>{" "}
-            <code className="px-1.5 py-0.5 bg-white rounded border border-indigo-200 text-xs">
-              {dataset.session_id}
-            </code>{" "}
-            — Next, we will build{" "}
-            <span className="font-semibold">
-              Step 3: Dataset Preview &amp; Exploration
-            </span>{" "}
-            to inspect rows, column types, and empty entries!
-          </div>
-        )}
+        {dataset && <DatasetPreview sessionId={dataset.session_id} />}
       </main>
     </div>
   );

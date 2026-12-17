@@ -1,3 +1,7 @@
+# app.py --> Backened Server and runs on port 5000
+# What connects Frontend and Backend are HTTP API calls 
+# (URLs like /api/health, /api/upload, /api/clean), plus CORS(app) inside app.py which gives the browser permission to let React talk to Flask.
+
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 
@@ -6,14 +10,15 @@ from services.dataset_service import (
     UploadValidationError,
     validate_and_save_upload,
 )
+from services.preview_service import get_dataset_preview
 
 # 1. Create the Flask application instance
-app = Flask(__name__)
+app = Flask(__name__) 
 app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_SIZE_BYTES + (1024 * 1024)
 
 # 2. Allow requests from our React frontend (which will run on a different port)
 CORS(app)
-
+                                                                                        
 
 @app.errorhandler(413)
 def handle_file_too_large(_error):
@@ -39,6 +44,31 @@ def upload_dataset():
     try:
         metadata = validate_and_save_upload(request.files.get("file"))
         return jsonify(metadata), 201
+    except UploadValidationError as exc:
+        return jsonify({"error": exc.message}), exc.status_code
+
+
+# 5. Return paginated dataset preview, inferred column types, and empty row/column checks
+@app.route("/api/dataset/<session_id>/preview", methods=["GET"])
+def dataset_preview(session_id):
+    version = request.args.get("version", "working")
+    if version not in ("working", "original"):
+        return jsonify({"error": "Invalid version. Use 'working' or 'original'."}), 400
+
+    try:
+        page = int(request.args.get("page", 1))
+        page_size = int(request.args.get("page_size", 20))
+    except ValueError:
+        return jsonify({"error": "page and page_size must be integers."}), 400
+
+    try:
+        preview = get_dataset_preview(
+            session_id=session_id,
+            version=version,
+            page=page,
+            page_size=page_size,
+        )
+        return jsonify(preview), 200
     except UploadValidationError as exc:
         return jsonify({"error": exc.message}), exc.status_code
 

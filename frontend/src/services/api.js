@@ -27,3 +27,28 @@ export async function uploadDataset(file) {
   }
   return data;
 }
+
+/**
+ * Fetch a paginated preview, column metadata, and empty-row/column checks.
+ */
+export async function fetchDatasetPreview(
+  sessionId,
+  { version = "working", page = 1, pageSize = 20 } = {}
+) {
+  const params = new URLSearchParams({
+    version,
+    page: String(page),
+    page_size: String(pageSize),
+  });
+
+  const response = await fetch(
+    `/api/dataset/${encodeURIComponent(sessionId)}/preview?${params.toString()}`
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      data.error || `Could not load dataset preview (status ${response.status})`
+    );
+  }
+  return data;
+}

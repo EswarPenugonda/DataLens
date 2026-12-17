@@ -1,0 +1,4 @@
+package.json --> 
+just like requirements.txt in Python. It lists react, react-dom, recharts 
+(plus react-is so Recharts works properly with React 19), 
+lucide-react (clean icons), vite (fast dev server & bundler), and @tailwindcss/vite (styling).
