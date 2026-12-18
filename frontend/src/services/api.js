@@ -150,3 +150,57 @@ export async function previewCleanDataset(sessionId, operations) {
   }
   return data;
 }
+
+/**
+ * Apply user-approved cleaning operations to working.csv (original.csv stays untouched).
+ */
+export async function applyCleanDataset(sessionId, operations) {
+  const response = await fetch(
+    `/api/dataset/${encodeURIComponent(sessionId)}/clean`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ operations }),
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      data.error || `Could not apply cleaning (status ${response.status})`
+    );
+  }
+  return data;
+}
+
+/**
+ * Restore working.csv back to the untouched original.csv.
+ */
+export async function resetDatasetToOriginal(sessionId) {
+  const response = await fetch(
+    `/api/dataset/${encodeURIComponent(sessionId)}/reset`,
+    { method: "POST" }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      data.error || `Could not reset dataset (status ${response.status})`
+    );
+  }
+  return data;
+}
+
+/**
+ * Fetch the before-vs-after comparison between original.csv and working.csv.
+ */
+export async function fetchBeforeAfterComparison(sessionId) {
+  const response = await fetch(
+    `/api/dataset/${encodeURIComponent(sessionId)}/compare`
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      data.error || `Could not load comparison (status ${response.status})`
+    );
+  }
+  return data;
+}

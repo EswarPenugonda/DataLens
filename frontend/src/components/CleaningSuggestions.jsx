@@ -2,18 +2,28 @@ import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
+  Check,
   CheckCircle2,
   Eye,
   Info,
   Loader2,
+  Plus,
+  SlidersHorizontal,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 import {
+  applyCleanDataset,
   fetchCleaningSuggestions,
   previewCleanDataset,
 } from "../services/api";
 
-export default function CleaningSuggestions({ sessionId, refreshKey }) {
+export default function CleaningSuggestions({
+  sessionId,
+  refreshKey,
+  columns = [],
+  onCleaningApplied,
+}) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -23,7 +33,17 @@ export default function CleaningSuggestions({ sessionId, refreshKey }) {
   const [methodOverrides, setMethodOverrides] = useState({});
   const [customValues, setCustomValues] = useState({});
 
+  // Custom column type/range/disallowed rules queued by user
+  const [customRules, setCustomRules] = useState([]);
+  const [ruleCol, setRuleCol] = useState("");
+  const [ruleTargetType, setRuleTargetType] = useState("auto");
+  const [ruleMin, setRuleMin] = useState("");
+  const [ruleMax, setRuleMax] = useState("");
+  const [ruleDisallowed, setRuleDisallowed] = useState("");
+  const [ruleAction, setRuleAction] = useState("set_null");
+
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [applyLoading, setApplyLoading] = useState(false);
   const [previewError, setPreviewError] = useState("");
   const [previewResult, setPreviewResult] = useState(null);
 
@@ -55,6 +75,7 @@ export default function CleaningSuggestions({ sessionId, refreshKey }) {
         setSelectedIds(checks);
         setMethodOverrides(defaults);
         setCustomValues({});
+        setCustomRules([]);
       } catch (err) {
         if (isMounted) {
           setError(err.message || "Failed to load cleaning suggestions.");
@@ -87,26 +108,56 @@ export default function CleaningSuggestions({ sessionId, refreshKey }) {
     setPreviewResult(null);
   }
 
+  function handleAddCustomRule() {
+    const targetCol = ruleCol || columns[0]?.name;
+    if (!targetCol) return;
+
+    const rule = {
+      id: `${Date.now()}_${targetCol}`,
+      op: "apply_custom_rule",
+      column: targetCol,
+      target_type: ruleTargetType,
+      min_value: ruleMin !== "" ? Number(ruleMin) : "",
+      max_value: ruleMax !== "" ? Number(ruleMax) : "",
+      disallowed_values: ruleDisallowed.trim(),
+      action: ruleAction,
+    };
+    setCustomRules((prev) => [...prev, rule]);
+    setRuleMin("");
+    setRuleMax("");
+    setRuleDisallowed("");
+    setPreviewResult(null);
+  }
+
+  function handleRemoveCustomRule(id) {
+    setCustomRules((prev) => prev.filter((r) => r.id !== id));
+    setPreviewResult(null);
+  }
+
   function buildSelectedOperations() {
-    if (!data) return [];
-    return data.suggestions
-      .filter((s) => s.actionable && s.proposed_operation && selectedIds[s.id])
-      .map((s) => {
-        const op = { ...s.proposed_operation };
-        if (methodOverrides[s.id]) {
-          op.method = methodOverrides[s.id];
-        }
-        if (op.method === "custom") {
-          op.custom_value = customValues[s.id] ?? "";
-        }
-        return op;
-      });
+    const fromSuggestions = !data
+      ? []
+      : data.suggestions
+          .filter((s) => s.actionable && s.proposed_operation && selectedIds[s.id])
+          .map((s) => {
+            const op = { ...s.proposed_operation };
+            if (methodOverrides[s.id]) {
+              op.method = methodOverrides[s.id];
+            }
+            if (op.method === "custom") {
+              op.custom_value = customValues[s.id] ?? "";
+            }
+            return op;
+          });
+
+    const fromCustomRules = customRules.map(({ id, ...op }) => op);
+    return [...fromSuggestions, ...fromCustomRules];
   }
 
   async function handlePreviewChanges() {
     const operations = buildSelectedOperations();
     if (operations.length === 0) {
-      setPreviewError("Select at least one cleaning suggestion to preview.");
+      setPreviewError("Select at least one cleaning suggestion or add a custom rule to preview.");
       return;
     }
 
@@ -119,6 +170,27 @@ export default function CleaningSuggestions({ sessionId, refreshKey }) {
       setPreviewError(err.message || "Could not generate cleaning preview.");
     } finally {
       setPreviewLoading(false);
+    }
+  }
+
+  async function handleApplyChanges() {
+    const operations = buildSelectedOperations();
+    if (operations.length === 0) {
+      setPreviewError("Select at least one cleaning suggestion or add a custom rule to apply.");
+      return;
+    }
+
+    setApplyLoading(true);
+    setPreviewError("");
+    try {
+      const comparison = await applyCleanDataset(sessionId, operations);
+      if (onCleaningApplied) {
+        onCleaningApplied(comparison);
+      }
+    } catch (err) {
+      setPreviewError(err.message || "Could not apply cleaning operations.");
+    } finally {
+      setApplyLoading(false);
     }
   }
 
@@ -141,7 +213,8 @@ export default function CleaningSuggestions({ sessionId, refreshKey }) {
 
   if (!data) return null;
 
-  const selectedCount = Object.values(selectedIds).filter(Boolean).length;
+  const selectedCount =
+    Object.values(selectedIds).filter(Boolean).length + customRules.length;
 
   return (
     <section className="space-y-6">
@@ -153,43 +226,171 @@ export default function CleaningSuggestions({ sessionId, refreshKey }) {
             Explainable Cleaning Suggestions ({data.total_suggestions})
           </h2>
           <p className="text-xs text-slate-500 mt-1">
-            Review why each issue matters, choose your preferred method, and
-            preview changes safely before anything is modified.
+            Review why each issue matters, customize column rules, preview
+            changes safely, and apply approved fixes to your working copy.
           </p>
         </div>
 
-        {data.actionable_count > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setAllActionable(true)}
-              className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
-            >
-              Select All ({data.actionable_count})
-            </button>
-            <button
-              type="button"
-              onClick={() => setAllActionable(false)}
-              className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
-            >
-              Clear Selection
-            </button>
-            <button
-              type="button"
-              onClick={handlePreviewChanges}
-              disabled={previewLoading || selectedCount === 0}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-            >
-              {previewLoading ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Eye className="h-3.5 w-3.5" />
-              )}
-              Preview Selected ({selectedCount})
-            </button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {data.actionable_count > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => setAllActionable(true)}
+                className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
+              >
+                Select All ({data.actionable_count})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAllActionable(false)}
+                className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
+              >
+                Clear Selection
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={handlePreviewChanges}
+            disabled={previewLoading || applyLoading || selectedCount === 0}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-indigo-600 bg-white hover:bg-indigo-50 text-indigo-700 text-xs font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+          >
+            {previewLoading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Eye className="h-3.5 w-3.5" />
+            )}
+            Preview ({selectedCount})
+          </button>
+          <button
+            type="button"
+            onClick={handleApplyChanges}
+            disabled={applyLoading || previewLoading || selectedCount === 0}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+          >
+            {applyLoading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Check className="h-3.5 w-3.5" />
+            )}
+            Apply Approved ({selectedCount})
+          </button>
+        </div>
       </div>
+
+      {/* Custom Column Type & Range Rule Builder */}
+      {columns.length > 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal className="h-4 w-4 text-indigo-600" />
+            <h3 className="text-sm font-semibold text-slate-900">
+              Custom Column Type &amp; Range Cleaner
+            </h3>
+          </div>
+          <p className="text-xs text-slate-500">
+            Define your own datatype, valid numeric range (e.g.{" "}
+            <code>quantity ≥ 0</code>, <code>rating 1–5</code>), or disallowed
+            values (e.g. <code>unknown, free</code>) for any column.
+          </p>
+
+          <div className="grid grid-cols-1 md:grid-cols-6 gap-2.5">
+            <select
+              value={ruleCol || columns[0]?.name || ""}
+              onChange={(e) => setRuleCol(e.target.value)}
+              className="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            >
+              {columns.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={ruleTargetType}
+              onChange={(e) => setRuleTargetType(e.target.value)}
+              className="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            >
+              <option value="auto">Type: Keep / Auto</option>
+              <option value="smart_numeric">Type: Smart Numeric</option>
+              <option value="datetime">Type: Date (YYYY-MM-DD)</option>
+              <option value="phone_last10">Type: Phone (10-digit)</option>
+              <option value="text">Type: Clean Text</option>
+            </select>
+
+            <input
+              type="number"
+              value={ruleMin}
+              onChange={(e) => setRuleMin(e.target.value)}
+              placeholder="Min valid"
+              className="rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs"
+            />
+
+            <input
+              type="number"
+              value={ruleMax}
+              onChange={(e) => setRuleMax(e.target.value)}
+              placeholder="Max valid"
+              className="rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs"
+            />
+
+            <input
+              type="text"
+              value={ruleDisallowed}
+              onChange={(e) => setRuleDisallowed(e.target.value)}
+              placeholder="Disallowed (e.g. unknown)"
+              className="rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs"
+            />
+
+            <div className="flex gap-1.5">
+              <select
+                value={ruleAction}
+                onChange={(e) => setRuleAction(e.target.value)}
+                className="flex-1 rounded-xl border border-slate-300 bg-white px-2 py-1.5 text-xs"
+              >
+                <option value="set_null">Invalid → null</option>
+                <option value="drop_rows">Drop rows</option>
+              </select>
+              <button
+                type="button"
+                onClick={handleAddCustomRule}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add
+              </button>
+            </div>
+          </div>
+
+          {customRules.length > 0 && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              {customRules.map((r) => (
+                <span
+                  key={r.id}
+                  className="inline-flex items-center gap-2 px-3 py-1 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-900"
+                >
+                  <strong>{r.column}</strong>
+                  <span>
+                    [{r.target_type}]
+                    {r.min_value !== "" ? ` min:${r.min_value}` : ""}
+                    {r.max_value !== "" ? ` max:${r.max_value}` : ""}
+                    {r.disallowed_values ? ` ban:${r.disallowed_values}` : ""} →{" "}
+                    {r.action}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveCustomRule(r.id)}
+                    className="text-indigo-500 hover:text-rose-600 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Empty State */}
       {data.suggestions.length === 0 && (

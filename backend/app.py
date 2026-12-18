@@ -7,8 +7,11 @@ from flask_cors import CORS
 
 from services.analysis_service import analyze_dataset
 from services.cleaning_service import (
+    apply_cleaning_operations,
     generate_cleaning_suggestions,
+    get_before_after_comparison,
     preview_cleaning_operations,
+    reset_to_original,
 )
 from services.dataset_service import (
     MAX_FILE_SIZE_BYTES,
@@ -161,6 +164,41 @@ def dataset_preview_clean(session_id):
             operations=operations,
         )
         return jsonify(preview), 200
+    except UploadValidationError as exc:
+        return jsonify({"error": exc.message}), exc.status_code
+
+
+# 11. Apply user-approved cleaning operations to working.csv (preserving original.csv)
+@app.route("/api/dataset/<session_id>/clean", methods=["POST"])
+def dataset_clean(session_id):
+    payload = request.get_json(silent=True) or {}
+    operations = payload.get("operations", [])
+    try:
+        comparison = apply_cleaning_operations(
+            session_id=session_id,
+            operations=operations,
+        )
+        return jsonify(comparison), 200
+    except UploadValidationError as exc:
+        return jsonify({"error": exc.message}), exc.status_code
+
+
+# 12. Reset working.csv back to the untouched original.csv
+@app.route("/api/dataset/<session_id>/reset", methods=["POST"])
+def dataset_reset(session_id):
+    try:
+        comparison = reset_to_original(session_id=session_id)
+        return jsonify(comparison), 200
+    except UploadValidationError as exc:
+        return jsonify({"error": exc.message}), exc.status_code
+
+
+# 13. Compare untouched original.csv against current working.csv
+@app.route("/api/dataset/<session_id>/compare", methods=["GET"])
+def dataset_compare(session_id):
+    try:
+        comparison = get_before_after_comparison(session_id=session_id)
+        return jsonify(comparison), 200
     except UploadValidationError as exc:
         return jsonify({"error": exc.message}), exc.status_code
 

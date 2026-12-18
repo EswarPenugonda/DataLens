@@ -1,10 +1,12 @@
+import json
 import re
+from datetime import datetime, timezone
 
 import numpy as np
 import pandas as pd
 
 from services.analysis_service import analyze_dataset
-from services.dataset_service import UploadValidationError, load_dataset
+from services.dataset_service import UploadValidationError, get_session_dir, load_dataset
 from services.preview_service import _is_blank_cell, _to_json_safe
 from services.smart_parser import (
     EMAIL_REGEX,
@@ -79,6 +81,12 @@ def apply_single_operation(df: pd.DataFrame, operation: dict) -> tuple[pd.DataFr
         return updated, f"Standardized text case in '{col}' to {case_style}."
 
     if op_type == "standardize_dates":
+        policy = operation.get("method", "null_invalid")
+        if policy not in ("null_invalid", "drop_invalid"):
+            raise UploadValidationError(
+                "Date standardization method must be 'null_invalid' or 'drop_invalid'.",
+                400,
+            )
         series_clean = _blank_to_na(updated[col])
         parsed = map_unique(
             series_clean,
@@ -89,6 +97,15 @@ def apply_single_operation(df: pd.DataFrame, operation: dict) -> tuple[pd.DataFr
         valid_mask = parsed.notna()
         invalid_mask = series_clean.notna() & (~valid_mask)
         updated[col] = parsed.dt.strftime("%Y-%m-%d").where(valid_mask, np.nan)
+
+        if policy == "drop_invalid" and invalid_mask.any():
+            dropped = int(invalid_mask.sum())
+            updated = updated.loc[~invalid_mask].reset_index(drop=True)
+            return (
+                updated,
+                f"Standardized {int(valid_mask.sum())} date(s) in '{col}' to YYYY-MM-DD and dropped {dropped} row(s) with invalid dates.",
+            )
+
         return (
             updated,
             f"Standardized {int(valid_mask.sum())} date(s) in '{col}' to YYYY-MM-DD"
@@ -208,6 +225,77 @@ def apply_single_operation(df: pd.DataFrame, operation: dict) -> tuple[pd.DataFr
             return updated, f"Filled {int(missing_mask.sum())} missing value(s) in '{col}' with '{custom_val}'."
 
         raise UploadValidationError(f"Unsupported fill_missing method '{method}'.", 400)
+
+    if op_type == "apply_custom_rule":
+        target_type = operation.get("target_type", "auto")
+        action = operation.get("action", "set_null")
+        if action not in ("set_null", "drop_rows"):
+            raise UploadValidationError("Rule action must be 'set_null' or 'drop_rows'.", 400)
+
+        notes = []
+
+        # 1. Optional target datatype conversion first
+        if target_type == "smart_numeric":
+            updated, msg = apply_single_operation(
+                updated, {"op": "convert_type", "column": col, "method": "smart_numeric"}
+            )
+            notes.append(msg)
+        elif target_type == "datetime":
+            date_method = "drop_invalid" if action == "drop_rows" else "null_invalid"
+            updated, msg = apply_single_operation(
+                updated, {"op": "standardize_dates", "column": col, "method": date_method}
+            )
+            notes.append(msg)
+        elif target_type == "phone_last10":
+            updated, msg = apply_single_operation(
+                updated, {"op": "normalize_phone", "column": col, "method": "last10"}
+            )
+            notes.append(msg)
+        elif target_type == "text":
+            updated, msg = apply_single_operation(
+                updated, {"op": "convert_type", "column": col, "method": "keep_text"}
+            )
+            notes.append(msg)
+
+        # 2. Check disallowed tokens + min/max range violations
+        series_clean = _blank_to_na(updated[col])
+        violation_mask = pd.Series(False, index=updated.index)
+
+        disallowed_raw = operation.get("disallowed_values")
+        if disallowed_raw:
+            if isinstance(disallowed_raw, str):
+                disallowed_set = {v.strip().lower() for v in disallowed_raw.split(",") if v.strip()}
+            elif isinstance(disallowed_raw, list):
+                disallowed_set = {str(v).strip().lower() for v in disallowed_raw if str(v).strip()}
+            else:
+                disallowed_set = set()
+
+            if disallowed_set:
+                text_vals = series_clean.dropna().astype(str).str.strip().str.lower()
+                bad_idx = text_vals[text_vals.isin(disallowed_set)].index
+                violation_mask.loc[bad_idx] = True
+
+        min_val = operation.get("min_value")
+        max_val = operation.get("max_value")
+        if (min_val is not None and min_val != "") or (max_val is not None and max_val != ""):
+            nums = map_unique(series_clean, parse_smart_number)
+            if min_val is not None and min_val != "":
+                violation_mask = violation_mask | (nums.notna() & (nums < float(min_val)))
+            if max_val is not None and max_val != "":
+                violation_mask = violation_mask | (nums.notna() & (nums > float(max_val)))
+
+        viol_count = int(violation_mask.sum())
+        if viol_count > 0:
+            if action == "drop_rows":
+                updated = updated.loc[~violation_mask].reset_index(drop=True)
+                notes.append(f"Dropped {viol_count} row(s) violating custom rules on '{col}'.")
+            else:
+                updated.loc[violation_mask, col] = np.nan
+                notes.append(f"Set {viol_count} rule-violating value(s) in '{col}' to null.")
+        elif not notes:
+            notes.append(f"Checked custom rule on '{col}' (0 violations found).")
+
+        return updated, " ".join(notes)
 
     raise UploadValidationError(f"Unsupported cleaning operation '{op_type}'.", 400)
 
@@ -501,8 +589,15 @@ def generate_cleaning_suggestions(session_id: str) -> dict:
                 "target": col_name,
                 "affected_count": col["non_null_count"],
                 "reason": "Mixed date styles break sorting/filtering, and impossible dates (like 32/13/2024) should be cleared to null instead of staying as fake strings.",
-                "proposed_operation": {"op": "standardize_dates", "column": col_name},
-                "available_methods": [{"value": "standardize_dates", "label": "Standardize to YYYY-MM-DD (invalid → null)"}],
+                "proposed_operation": {
+                    "op": "standardize_dates",
+                    "column": col_name,
+                    "method": "null_invalid",
+                },
+                "available_methods": [
+                    {"value": "null_invalid", "label": "Standardize to YYYY-MM-DD (invalid dates → null)"},
+                    {"value": "drop_invalid", "label": "Standardize to YYYY-MM-DD (drop invalid date rows)"},
+                ],
                 "preview_summary": f"Converts valid dates in '{col_name}' to ISO YYYY-MM-DD and sets {invalid_dt_count} invalid date(s) to null.",
                 "sample_changes": sample_changes[:5],
             })
@@ -660,3 +755,157 @@ def preview_cleaning_operations(session_id: str, operations: list[dict]) -> dict
         ],
         "columns_after": [str(c) for c in df_after.columns],
     }
+
+
+def _load_history(session_id: str) -> list[dict]:
+    history_path = get_session_dir(session_id) / "history.json"
+    if not history_path.exists():
+        return []
+    return json.loads(history_path.read_text(encoding="utf-8"))
+
+
+def get_before_after_comparison(session_id: str) -> dict:
+    """Compare untouched original.csv against current working.csv."""
+    before_report = analyze_dataset(session_id, version="original")
+    after_report = analyze_dataset(session_id, version="working")
+    history = _load_history(session_id)
+
+    b_ov = before_report["overview"]
+    a_ov = after_report["overview"]
+    b_sc = before_report["quality_score"]
+    a_sc = after_report["quality_score"]
+
+    after_cols_map = {c["name"]: c for c in after_report["columns"]}
+    column_comparison = []
+    for b_col in before_report["columns"]:
+        name = b_col["name"]
+        a_col = after_cols_map.get(name)
+        column_comparison.append({
+            "name": name,
+            "status": "removed" if a_col is None else "kept",
+            "type_before": b_col["inferred_type"],
+            "type_after": a_col["inferred_type"] if a_col else "removed",
+            "missing_before": b_col["missing_count"],
+            "missing_after": a_col["missing_count"] if a_col else 0,
+        })
+
+    return {
+        "session_id": session_id,
+        "filename": after_report["filename"],
+        "has_changes": len(history) > 0,
+        "applied_batches": history,
+        "metrics": {
+            "rows": {
+                "before": b_ov["total_rows"],
+                "after": a_ov["total_rows"],
+                "delta": a_ov["total_rows"] - b_ov["total_rows"],
+            },
+            "columns": {
+                "before": b_ov["total_columns"],
+                "after": a_ov["total_columns"],
+                "delta": a_ov["total_columns"] - b_ov["total_columns"],
+            },
+            "missing_cells": {
+                "before": b_ov["missing_cells"],
+                "after": a_ov["missing_cells"],
+                "delta": a_ov["missing_cells"] - b_ov["missing_cells"],
+            },
+            "missing_pct": {
+                "before": b_ov["missing_pct"],
+                "after": a_ov["missing_pct"],
+                "delta": round(a_ov["missing_pct"] - b_ov["missing_pct"], 2),
+            },
+            "duplicate_rows": {
+                "before": b_ov["duplicate_rows_count"],
+                "after": a_ov["duplicate_rows_count"],
+                "delta": a_ov["duplicate_rows_count"] - b_ov["duplicate_rows_count"],
+            },
+            "type_mismatches": {
+                "before": b_ov["type_mismatch_count"],
+                "after": a_ov["type_mismatch_count"],
+                "delta": a_ov["type_mismatch_count"] - b_ov["type_mismatch_count"],
+            },
+            "whitespace_issues": {
+                "before": b_ov["whitespace_issue_count"],
+                "after": a_ov["whitespace_issue_count"],
+                "delta": a_ov["whitespace_issue_count"] - b_ov["whitespace_issue_count"],
+            },
+        },
+        "quality_score": {
+            "before": b_sc,
+            "after": a_sc,
+            "delta": round(a_sc["overall"] - b_sc["overall"], 1),
+        },
+        "column_comparison": column_comparison,
+    }
+
+
+def apply_cleaning_operations(session_id: str, operations: list[dict]) -> dict:
+    """Apply user-approved operations to working.csv (never touching original.csv)."""
+    if not isinstance(operations, list) or len(operations) == 0:
+        raise UploadValidationError("Please provide at least one operation to apply.", 400)
+
+    session_dir = get_session_dir(session_id)
+    df_working, metadata = load_dataset(session_id, version="working")
+    df_updated = df_working.copy()
+    step_summaries = []
+
+    for op in operations:
+        if not isinstance(op, dict):
+            raise UploadValidationError("Each operation must be an object.", 400)
+        df_updated, note = apply_single_operation(df_updated, op)
+        step_summaries.append(note)
+
+    # Save updated working copy as UTF-8 with BOM for clean Excel/CSV compatibility
+    working_path = session_dir / "working.csv"
+    df_updated.to_csv(working_path, index=False, encoding="utf-8-sig")
+
+    if "original_encoding" not in metadata:
+        metadata["original_encoding"] = metadata.get("encoding", "utf-8-sig")
+    metadata["encoding"] = "utf-8-sig"
+    metadata["rows"] = int(len(df_updated))
+    metadata["columns"] = int(len(df_updated.columns))
+    metadata["status"] = "cleaned"
+    (session_dir / "meta.json").write_text(
+        json.dumps(metadata, indent=2), encoding="utf-8"
+    )
+
+    history = _load_history(session_id)
+    history.append({
+        "batch_number": len(history) + 1,
+        "applied_at": datetime.now(timezone.utc).isoformat(),
+        "operations": operations,
+        "step_summaries": step_summaries,
+    })
+    (session_dir / "history.json").write_text(
+        json.dumps(history, indent=2), encoding="utf-8"
+    )
+
+    comparison = get_before_after_comparison(session_id)
+    comparison["latest_summaries"] = step_summaries
+    return comparison
+
+
+def reset_to_original(session_id: str) -> dict:
+    """Restore working.csv back to the untouched original.csv and clear cleaning history."""
+    session_dir = get_session_dir(session_id)
+    original_bytes = (session_dir / "original.csv").read_bytes()
+    (session_dir / "working.csv").write_bytes(original_bytes)
+
+    meta_path = session_dir / "meta.json"
+    metadata = json.loads(meta_path.read_text(encoding="utf-8"))
+    if "original_encoding" in metadata:
+        metadata["encoding"] = metadata["original_encoding"]
+
+    df_orig, _ = load_dataset(session_id, version="original")
+    metadata["rows"] = int(len(df_orig))
+    metadata["columns"] = int(len(df_orig.columns))
+    metadata["status"] = "uploaded"
+    meta_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+
+    history_path = session_dir / "history.json"
+    if history_path.exists():
+        history_path.unlink()
+
+    return get_before_after_comparison(session_id)
+

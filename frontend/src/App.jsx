@@ -5,6 +5,7 @@ import DatasetPreview from "./components/DatasetPreview";
 import QualityAnalysis from "./components/QualityAnalysis";
 import QualityDashboard from "./components/QualityDashboard";
 import CleaningSuggestions from "./components/CleaningSuggestions";
+import BeforeAfterCompare from "./components/BeforeAfterCompare";
 
 export default function App() {
   const [backendStatus, setBackendStatus] = useState({
@@ -17,6 +18,7 @@ export default function App() {
   const [analysisReport, setAnalysisReport] = useState(null);
   const [analysisLoading, setAnalysisLoading] = useState(false);
   const [analysisError, setAnalysisError] = useState("");
+  const [dataVersionKey, setDataVersionKey] = useState(0);
 
   useEffect(() => {
     let isMounted = true;
@@ -72,7 +74,29 @@ export default function App() {
     setDataset(null);
     setAnalysisReport(null);
     setAnalysisError("");
+    setDataVersionKey(0);
     setActiveTab("preview");
+  }
+
+  async function handleDataMutated(comparison, nextTab = "compare") {
+    if (comparison?.metrics) {
+      setDataset((prev) =>
+        prev
+          ? {
+              ...prev,
+              rows: comparison.metrics.rows.after,
+              columns: comparison.metrics.columns.after,
+            }
+          : prev
+      );
+    }
+    setDataVersionKey((k) => k + 1);
+    if (dataset?.session_id) {
+      await runAnalysis(dataset.session_id);
+    }
+    if (nextTab) {
+      setActiveTab(nextTab);
+    }
   }
 
   return (
@@ -169,10 +193,24 @@ export default function App() {
               >
                 4. Cleaning Suggestions
               </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("compare")}
+                className={`px-4 py-2 rounded-xl text-sm font-medium transition cursor-pointer ${
+                  activeTab === "compare"
+                    ? "bg-indigo-600 text-white shadow-xs"
+                    : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
+                }`}
+              >
+                5. Before &amp; After
+              </button>
             </div>
 
             {activeTab === "preview" && (
-              <DatasetPreview sessionId={dataset.session_id} />
+              <DatasetPreview
+                sessionId={dataset.session_id}
+                key={`preview-${dataset.session_id}-${dataVersionKey}`}
+              />
             )}
 
             {activeTab === "analysis" && (
@@ -197,6 +235,16 @@ export default function App() {
               <CleaningSuggestions
                 sessionId={dataset.session_id}
                 refreshKey={analysisReport}
+                columns={analysisReport?.columns || []}
+                onCleaningApplied={(comp) => handleDataMutated(comp, "compare")}
+              />
+            )}
+
+            {activeTab === "compare" && (
+              <BeforeAfterCompare
+                sessionId={dataset.session_id}
+                refreshKey={dataVersionKey}
+                onResetComplete={(comp) => handleDataMutated(comp, "preview")}
               />
             )}
           </div>
