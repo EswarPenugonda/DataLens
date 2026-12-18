@@ -382,9 +382,11 @@ export default function QualityAnalysis({
             const hasIssue =
               col.missing_count > 0 ||
               col.type_mismatches.count > 0 ||
+              Boolean(col.semantic_issues) ||
               col.format_issues.whitespace_count > 0 ||
               col.format_issues.case_inconsistency_groups.length > 0 ||
               col.format_issues.inconsistent_date_formats.length > 0 ||
+              (col.format_issues.invalid_date_count || 0) > 0 ||
               col.anomalies.count > 0;
 
             return (
@@ -401,6 +403,11 @@ export default function QualityAnalysis({
                       <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
                         {col.inferred_type}
                       </span>
+                      {col.semantic_role && (
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
+                          {col.semantic_role}
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-slate-500 mt-0.5">
                       Present: {col.non_null_count} • Missing:{" "}
@@ -432,12 +439,41 @@ export default function QualityAnalysis({
 
                 {/* Detected Column Issues */}
                 <div className="space-y-1.5 text-xs">
-                  {col.type_mismatches.count > 0 && (
+                  {col.semantic_issues?.role === "phone" && (
+                    <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-amber-900">
+                      <strong>Phone format / length:</strong>{" "}
+                      {col.semantic_issues.needs_normalization_count} formatted
+                      value(s) (e.g.{" "}
+                      {col.semantic_issues.formatted_samples.join(", ") || "none"})
+                      {col.semantic_issues.invalid_short_count > 0 &&
+                        ` • ${col.semantic_issues.invalid_short_count} short/invalid (e.g. ${col.semantic_issues.invalid_samples.join(", ")})`}
+                    </div>
+                  )}
+
+                  {col.semantic_issues?.role === "email" && (
                     <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-rose-800">
-                      <strong>Type mismatch:</strong> {col.type_mismatches.count}{" "}
-                      value(s) do not match expected{" "}
-                      <code>{col.type_mismatches.expected_type}</code> (e.g.{" "}
-                      {col.type_mismatches.samples.join(", ")})
+                      <strong>Invalid emails:</strong>{" "}
+                      {col.semantic_issues.invalid_count} value(s) (e.g.{" "}
+                      {col.semantic_issues.invalid_samples.join(", ")})
+                    </div>
+                  )}
+
+                  {col.type_mismatches.count > 0 && (
+                    <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-rose-800 space-y-1">
+                      <div>
+                        <strong>Type mismatch ({col.type_mismatches.expected_type}):</strong>{" "}
+                        {col.type_mismatches.count} value(s)
+                        {col.type_mismatches.samples?.length > 0 &&
+                          ` • Non-numeric: ${col.type_mismatches.samples.join(", ")}`}
+                      </div>
+                      {col.type_mismatches.convertible_samples?.length > 0 && (
+                        <div className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2 py-1">
+                          <strong>Smart-convertible:</strong>{" "}
+                          {col.type_mismatches.convertible_samples
+                            .map((s) => `${s.from} → ${s.to}`)
+                            .join(", ")}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -462,6 +498,14 @@ export default function QualityAnalysis({
                     <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-amber-900">
                       <strong>Mixed date formats:</strong>{" "}
                       {col.format_issues.inconsistent_date_formats.join(" vs ")}
+                    </div>
+                  )}
+
+                  {(col.format_issues.invalid_date_count || 0) > 0 && (
+                    <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-rose-800">
+                      <strong>Invalid dates:</strong>{" "}
+                      {col.format_issues.invalid_date_count} value(s) (e.g.{" "}
+                      {col.format_issues.invalid_date_samples.join(", ")})
                     </div>
                   )}
 

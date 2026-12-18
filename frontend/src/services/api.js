@@ -113,3 +113,40 @@ export function getPlotImageUrl(
     plotType
   )}?${params.toString()}`;
 }
+
+/**
+ * Fetch explainable cleaning suggestions for the active working dataset.
+ */
+export async function fetchCleaningSuggestions(sessionId) {
+  const response = await fetch(
+    `/api/dataset/${encodeURIComponent(sessionId)}/suggestions`
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      data.error || `Could not load suggestions (status ${response.status})`
+    );
+  }
+  return data;
+}
+
+/**
+ * Dry-run selected cleaning operations in memory without saving changes.
+ */
+export async function previewCleanDataset(sessionId, operations) {
+  const response = await fetch(
+    `/api/dataset/${encodeURIComponent(sessionId)}/preview-clean`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ operations }),
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      data.error || `Could not preview cleaning (status ${response.status})`
+    );
+  }
+  return data;
+}

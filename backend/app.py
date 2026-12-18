@@ -6,6 +6,10 @@ from flask import Flask, jsonify, request, send_file
 from flask_cors import CORS
 
 from services.analysis_service import analyze_dataset
+from services.cleaning_service import (
+    generate_cleaning_suggestions,
+    preview_cleaning_operations,
+)
 from services.dataset_service import (
     MAX_FILE_SIZE_BYTES,
     UploadValidationError,
@@ -132,6 +136,31 @@ def dataset_plot_image(session_id, plot_type):
         response = send_file(png_buffer, mimetype="image/png")
         response.headers["Cache-Control"] = "no-store"
         return response
+    except UploadValidationError as exc:
+        return jsonify({"error": exc.message}), exc.status_code
+
+
+# 9. Generate explainable cleaning suggestions for the working dataset
+@app.route("/api/dataset/<session_id>/suggestions", methods=["GET"])
+def dataset_suggestions(session_id):
+    try:
+        suggestions = generate_cleaning_suggestions(session_id=session_id)
+        return jsonify(suggestions), 200
+    except UploadValidationError as exc:
+        return jsonify({"error": exc.message}), exc.status_code
+
+
+# 10. Dry-run selected cleaning operations in memory (preview before applying)
+@app.route("/api/dataset/<session_id>/preview-clean", methods=["POST"])
+def dataset_preview_clean(session_id):
+    payload = request.get_json(silent=True) or {}
+    operations = payload.get("operations", [])
+    try:
+        preview = preview_cleaning_operations(
+            session_id=session_id,
+            operations=operations,
+        )
+        return jsonify(preview), 200
     except UploadValidationError as exc:
         return jsonify({"error": exc.message}), exc.status_code
 

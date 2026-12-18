@@ -11,6 +11,14 @@ from services.preview_service import (
     _to_json_safe,
     infer_column_type,
 )
+from services.smart_parser import (
+    EMAIL_REGEX,
+    PHONE_SHAPE_REGEX,
+    detect_semantic_role,
+    is_plain_numeric_str,
+    map_unique,
+    parse_smart_number,
+)
 
 
 def _classify_date_pattern(raw_text: str) -> str:
@@ -40,20 +48,32 @@ def _analyze_column(col_name: str, series: pd.Series, blank_series: pd.Series, t
     col_report = {
         "name": str(col_name),
         "inferred_type": inferred_type,
+        "semantic_role": None,
         "pandas_dtype": str(series.dtype),
         "non_null_count": non_null_count,
         "missing_count": missing_count,
         "missing_pct": missing_pct,
         "unique_count": int(non_blank.nunique()) if non_null_count else 0,
         "is_empty": bool(missing_count == total_rows),
-        "type_mismatches": {"count": 0, "expected_type": inferred_type, "samples": []},
+        "type_mismatches": {
+            "count": 0,
+            "expected_type": inferred_type,
+            "samples": [],
+            "convertible_count": 0,
+            "convertible_samples": [],
+            "unparseable_count": 0,
+        },
+        "semantic_issues": None,
         "format_issues": {
             "whitespace_count": 0,
             "whitespace_samples": [],
             "case_inconsistency_groups": [],
             "inconsistent_date_formats": [],
+            "invalid_date_count": 0,
+            "invalid_date_samples": [],
         },
         "statistics": None,
+        "smart_statistics": None,
         "categorical_top_values": [],
         "anomalies": {"count": 0, "method": "IQR (1.5x)", "samples": [], "note": ""},
     }
@@ -62,6 +82,8 @@ def _analyze_column(col_name: str, series: pd.Series, blank_series: pd.Series, t
         return col_report
 
     as_str = non_blank.astype(str)
+    semantic_role = detect_semantic_role(col_name, non_blank) if inferred_type == "text" else None
+    col_report["semantic_role"] = semantic_role
 
     # 1. Whitespace & text casing checks for text/date-like columns
     if inferred_type in ("text", "datetime"):
@@ -70,53 +92,128 @@ def _analyze_column(col_name: str, series: pd.Series, blank_series: pd.Series, t
         if not ws_vals.empty:
             col_report["format_issues"]["whitespace_count"] = int(len(ws_vals))
             col_report["format_issues"]["whitespace_samples"] = [
-                repr(v) for v in ws_vals.head(5).tolist()
+                repr(v) for v in ws_vals.drop_duplicates().head(5).tolist()
             ]
 
     if inferred_type == "text":
-        # Check if multiple casing variants normalize to the same trimmed lowercase text
-        normalized = as_str.str.strip().str.lower()
-        grouped_variants = {}
-        for orig_val, norm_val in zip(as_str.tolist(), normalized.tolist()):
-            if norm_val == "":
-                continue
-            grouped_variants.setdefault(norm_val, set()).add(orig_val.strip())
-
-        case_groups = [
-            sorted(variants)
-            for variants in grouped_variants.values()
-            if len(variants) > 1
-        ]
-        col_report["format_issues"]["case_inconsistency_groups"] = case_groups[:5]
-
-        # Type mismatch check: does a text column look mostly numeric or mostly dates?
         stripped = as_str.str.strip()
-        numeric_parsed = pd.to_numeric(stripped, errors="coerce")
-        numeric_ratio = float(numeric_parsed.notna().mean())
 
-        if 0.65 <= numeric_ratio < 1.0:
-            bad_vals = stripped[numeric_parsed.isna()]
-            col_report["type_mismatches"] = {
-                "count": int(len(bad_vals)),
-                "expected_type": "numeric",
-                "samples": bad_vals.head(5).tolist(),
-            }
-        elif stripped.str.contains(DATE_HINT_PATTERN, regex=True).mean() >= 0.65:
-            dt_parsed = pd.to_datetime(stripped, format="mixed", errors="coerce")
-            dt_ratio = float(dt_parsed.notna().mean())
-            if 0.65 <= dt_ratio < 1.0:
-                bad_vals = stripped[dt_parsed.isna()]
-                col_report["type_mismatches"] = {
-                    "count": int(len(bad_vals)),
-                    "expected_type": "datetime",
-                    "samples": bad_vals.head(5).tolist(),
+        # Check casing variants only on non-ID/non-email/non-phone categorical columns
+        if semantic_role is None and col_report["unique_count"] <= 500:
+            normalized = stripped.str.lower()
+            grouped_variants = {}
+            for orig_val, norm_val in zip(stripped.tolist(), normalized.tolist()):
+                if norm_val == "":
+                    continue
+                grouped_variants.setdefault(norm_val, set()).add(orig_val)
+
+            case_groups = [
+                sorted(variants)
+                for variants in grouped_variants.values()
+                if len(variants) > 1
+            ]
+            col_report["format_issues"]["case_inconsistency_groups"] = case_groups[:5]
+
+        # Semantic checks for phone / email columns
+        if semantic_role == "phone":
+            digits_only = stripped.str.replace(r"\D", "", regex=True)
+            short_mask = digits_only.str.len() < 7
+            punct_mask = stripped.str.contains(r"[+\-()\s]", regex=True) & stripped.str.match(PHONE_SHAPE_REGEX)
+            needs_norm = int((short_mask | punct_mask).sum())
+            if needs_norm > 0:
+                col_report["semantic_issues"] = {
+                    "role": "phone",
+                    "needs_normalization_count": int(punct_mask.sum()),
+                    "invalid_short_count": int(short_mask.sum()),
+                    "formatted_samples": stripped[punct_mask].drop_duplicates().head(4).tolist(),
+                    "invalid_samples": stripped[short_mask].drop_duplicates().head(4).tolist(),
                 }
+        elif semantic_role == "email":
+            valid_email = map_unique(stripped, lambda v: bool(EMAIL_REGEX.match(v)))
+            invalid_emails = stripped[~valid_email]
+            if not invalid_emails.empty:
+                col_report["semantic_issues"] = {
+                    "role": "email",
+                    "invalid_count": int(len(invalid_emails)),
+                    "invalid_samples": invalid_emails.drop_duplicates().head(5).tolist(),
+                }
+        elif semantic_role is None:
+            # Smart numeric check (handles words like 'ten', currency '₹6,879.36', '10%', '5 stars')
+            smart_parsed = map_unique(stripped, parse_smart_number)
+            smart_ratio = float(smart_parsed.notna().mean())
 
-    # 2. Inconsistent date format detection
+            if smart_ratio >= 0.65:
+                plain_mask = map_unique(stripped, is_plain_numeric_str)
+                convertible_mask = smart_parsed.notna() & (~plain_mask)
+                unparseable = stripped[smart_parsed.isna()]
+
+                conv_unique_idx = stripped[convertible_mask].drop_duplicates().head(5).index
+                convertible_samples = [
+                    {
+                        "from": str(stripped.loc[idx]),
+                        "to": _to_json_safe(smart_parsed.loc[idx]),
+                    }
+                    for idx in conv_unique_idx
+                ]
+
+                mismatch_total = int(len(unparseable) + int(convertible_mask.sum()))
+                if mismatch_total > 0:
+                    col_report["type_mismatches"] = {
+                        "count": mismatch_total,
+                        "expected_type": "smart_numeric",
+                        "samples": unparseable.drop_duplicates().head(5).tolist(),
+                        "convertible_count": int(convertible_mask.sum()),
+                        "convertible_samples": convertible_samples,
+                        "unparseable_count": int(len(unparseable)),
+                    }
+
+                valid_nums = smart_parsed.dropna()
+                if not valid_nums.empty:
+                    q1 = float(valid_nums.quantile(0.25))
+                    q3 = float(valid_nums.quantile(0.75))
+                    col_report["smart_statistics"] = {
+                        "mean": _to_json_safe(round(float(valid_nums.mean()), 4)),
+                        "median": _to_json_safe(round(float(valid_nums.median()), 4)),
+                        "min": _to_json_safe(round(float(valid_nums.min()), 4)),
+                        "max": _to_json_safe(round(float(valid_nums.max()), 4)),
+                        "q1": _to_json_safe(round(q1, 4)),
+                        "q3": _to_json_safe(round(q3, 4)),
+                    }
+            elif stripped.str.contains(DATE_HINT_PATTERN, regex=True).mean() >= 0.65:
+                dt_parsed = map_unique(
+                    stripped, lambda v: pd.to_datetime(v, format="mixed", errors="coerce")
+                )
+                dt_ratio = float(dt_parsed.notna().mean())
+                if 0.65 <= dt_ratio < 1.0:
+                    bad_vals = stripped[dt_parsed.isna()]
+                    col_report["type_mismatches"] = {
+                        "count": int(len(bad_vals)),
+                        "expected_type": "datetime",
+                        "samples": bad_vals.drop_duplicates().head(5).tolist(),
+                        "convertible_count": 0,
+                        "convertible_samples": [],
+                        "unparseable_count": int(len(bad_vals)),
+                    }
+
+    # 2. Inconsistent date format & invalid date detection
     if inferred_type == "datetime":
-        patterns = sorted({_classify_date_pattern(v) for v in as_str.tolist()})
-        if len(patterns) > 1:
-            col_report["format_issues"]["inconsistent_date_formats"] = patterns
+        stripped_dt = as_str.str.strip()
+        parsed_dt = map_unique(
+            stripped_dt, lambda v: pd.to_datetime(v, format="mixed", errors="coerce")
+        )
+        valid_dt_strs = stripped_dt[parsed_dt.notna()]
+        invalid_dt_strs = stripped_dt[parsed_dt.isna()]
+
+        if not valid_dt_strs.empty:
+            patterns = sorted({_classify_date_pattern(v) for v in valid_dt_strs.drop_duplicates().tolist()})
+            if len(patterns) > 1:
+                col_report["format_issues"]["inconsistent_date_formats"] = patterns
+
+        if not invalid_dt_strs.empty:
+            col_report["format_issues"]["invalid_date_count"] = int(len(invalid_dt_strs))
+            col_report["format_issues"]["invalid_date_samples"] = (
+                invalid_dt_strs.drop_duplicates().head(5).tolist()
+            )
 
     # 3. Numeric statistics & IQR anomaly flagging
     if inferred_type in ("integer", "float"):
